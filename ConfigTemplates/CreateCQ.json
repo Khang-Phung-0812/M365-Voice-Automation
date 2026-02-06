@@ -1,0 +1,21 @@
+{
+  "CqName": "Admissions Call Queue",
+  "CqRaUpn": "admissions-cq@contoso.com",
+  "TeamName": "Admissions Team",
+  "AgentUpns": [
+    "user1@contoso.com",
+    "user2@contoso.com"
+  ],
+  "RoutingMethod": "Attendant",
+  "AlertTime": 30,
+  "AllowOptOut": true,
+  "EnableCallback": true,
+  "MusicOnHoldFileName": "AdmissionsHold.wav",
+  "MusicOnHoldPath": "C:\\Path\\To\\AdmissionsHold.wav",
+  "OverflowThreshold": 50,
+  "TimeoutThreshold": 120,
+  "NoAnswerAction": "SharedVoicemail",
+  "SharedVoicemailPrompt": "No one is available right now. Please leave a message.",
+  "SharedVoicemailGroupInput": "Admissions Voicemail Group"
+}
+

@@ -1,0 +1,12 @@
+{
+  "AaName": "Admissions Auto Attendant",
+  "RaUpn": "admissions-aa@contoso.com",
+  "Mode": "Add",
+  "BusinessHours": {
+    "UseStandard": true,
+    "OpenTime": "08:00",
+    "CloseTime": "17:00",
+    "Days": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"]
+  }
+}
+

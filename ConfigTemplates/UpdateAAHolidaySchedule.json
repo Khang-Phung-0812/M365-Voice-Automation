@@ -1,0 +1,16 @@
+{
+  "AaName": "Admissions Auto Attendant",
+  "RaUpn": "admissions-aa@contoso.com",
+  "Mode": "Replace",
+  "ScheduleName": "Winter Break",
+  "HolidayRanges": {
+    "Ranges": [
+      {
+        "Start": "2026-12-24T00:00:00",
+        "End": "2027-01-02T23:59:59"
+      }
+    ]
+  },
+  "HolidayCallFlowName": "After Hours Transfer Flow"
+}
+

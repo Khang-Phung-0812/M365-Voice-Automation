@@ -1,0 +1,20 @@
+{
+  "AaName": "Admissions Auto Attendant",
+  "RaUpn": "admissions-aa@contoso.com",
+  "Language": "en-US",
+  "TimeZone": "Central Standard Time",
+  "BusinessHours": {
+    "Days": {
+      "Monday": [
+        { "Start": "08:00", "End": "12:00" },
+        { "Start": "13:00", "End": "17:00" }
+      ],
+      "Tuesday": [
+        { "Start": "09:00", "End": "12:00" },
+        { "Start": "13:00", "End": "18:00" }
+      ]
+    }
+  },
+  "SharedVoicemailGroupInput": "Admissions Voicemail Group"
+}
+

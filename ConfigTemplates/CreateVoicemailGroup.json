@@ -1,0 +1,14 @@
+{
+  "DisplayName": "Admissions Voicemail Group",
+  "MailNickname": "admissions-voicemail",
+  "Description": "Admissions shared voicemail group",
+  "OwnerUpns": [
+    "owner1@contoso.com",
+    "owner2@contoso.com"
+  ],
+  "MemberUpns": [
+    "member1@contoso.com",
+    "member2@contoso.com"
+  ]
+}
+
