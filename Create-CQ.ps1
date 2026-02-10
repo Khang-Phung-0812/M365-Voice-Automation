@@ -97,7 +97,8 @@ function Initialize-ExchangeOnlineConnection {
 }
 
 function Resolve-VoicemailGroupIdWithPrompt {
-    # Resolves group input/group ID to an EXO external directory object ID.
+    # Resolves a shared voicemail group to an EXO external directory object ID.
+    # If the group does not exist, offers to create one and returns the new group ID.
     param(
         [string]$GroupId,
         [string]$GroupInput
@@ -105,6 +106,9 @@ function Resolve-VoicemailGroupIdWithPrompt {
     Initialize-ExchangeOnlineConnection
 
     if ($GroupId) { return $GroupId }
+    if (-not $GroupInput) {
+        $GroupInput = Read-Host "Enter Shared Voicemail Group Display Name or Email"
+    }
     if (-not $GroupInput) { return $null }
 
     $group = Get-UnifiedGroup -Identity $GroupInput -ErrorAction SilentlyContinue
@@ -112,11 +116,116 @@ function Resolve-VoicemailGroupIdWithPrompt {
         $filterValue = $GroupInput.Replace("'", "''")
         $group = Get-UnifiedGroup -Filter "DisplayName eq '$filterValue'" -ErrorAction SilentlyContinue | Select-Object -First 1
     }
+    if (-not $group -and $GroupInput -match '@') {
+        $filterValue = $GroupInput.Replace("'", "''")
+        $group = Get-UnifiedGroup -Filter "PrimarySmtpAddress -eq '$filterValue'" -ErrorAction SilentlyContinue | Select-Object -First 1
+    }
 
     if ($group) { return $group.ExternalDirectoryObjectId }
 
     Write-Host "Shared voicemail group not found: $GroupInput" -ForegroundColor Yellow
+    $create = Read-Host "Create voicemail group now? (Y/N)"
+    if ($create -match '^y') {
+        $createdGroup = & (Join-Path $PSScriptRoot 'Create-Voicemail-Group.ps1')
+        if ($createdGroup -and $createdGroup.Id) {
+            Write-Host "Using shared voicemail group: $($createdGroup.DisplayName)" -ForegroundColor Green
+            return $createdGroup.Id
+        }
+    }
+
     return $null
+}
+
+function Resolve-CqResourceAccount {
+    # Resolves a CQ resource account with retries to handle post-create replication lag in Teams backend.
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Upn,
+        [int]$MaxAttempts = 12,
+        [int]$DelaySeconds = 5
+    )
+
+    for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+        try {
+            $ra = Get-CsOnlineApplicationInstance -Identity $Upn -ErrorAction Stop
+            if ($ra) { return $ra }
+        } catch {
+            # Ignore transient userId/replication errors while retrying.
+        }
+
+        Start-Sleep -Seconds $DelaySeconds
+    }
+
+    throw "CQ Resource Account is not resolvable yet: $Upn. Wait a minute and retry."
+}
+
+function Read-TimeoutThresholdSeconds {
+    # Collects timeout as minutes + allowed seconds (0/15/30/45), matching TAC behavior.
+    param(
+        [int]$AlertTimeSeconds,
+        [int]$CurrentValueSeconds
+    )
+
+    if ($CurrentValueSeconds -gt 0) {
+        if (($CurrentValueSeconds % 15) -ne 0) {
+            throw "Timeout threshold must be in 15-second increments."
+        }
+        if ($CurrentValueSeconds -le $AlertTimeSeconds) {
+            throw "Timeout threshold must be greater than agent alert time."
+        }
+        return $CurrentValueSeconds
+    }
+
+    while ($true) {
+        [int]$minutes = Read-Host "Enter maximum wait time minutes (0 or greater)"
+        if ($minutes -lt 0) {
+            Write-Host "Minutes must be 0 or greater." -ForegroundColor Yellow
+            continue
+        }
+
+        Write-Host "Select wait-time seconds:" -ForegroundColor Cyan
+        Write-Host "1. 0"
+        Write-Host "2. 15"
+        Write-Host "3. 30"
+        Write-Host "4. 45"
+        $secondsChoice = Read-Host "Enter 1-4"
+        $seconds = switch ($secondsChoice) {
+            '1' { 0 }
+            '2' { 15 }
+            '3' { 30 }
+            '4' { 45 }
+            default { -1 }
+        }
+
+        if ($seconds -lt 0) {
+            Write-Host "Invalid seconds selection." -ForegroundColor Yellow
+            continue
+        }
+
+        $total = ($minutes * 60) + $seconds
+        if ($total -le $AlertTimeSeconds) {
+            Write-Host "Total wait time must be greater than the agent alert time ($AlertTimeSeconds seconds)." -ForegroundColor Yellow
+            continue
+        }
+
+        return $total
+    }
+}
+
+function Add-IfCallQueueParamSupported {
+    # Adds a parameter only when supported by current New/Set-CsCallQueue cmdlets.
+    param(
+        [hashtable]$TargetParams,
+        [string]$Name,
+        [object]$Value
+    )
+
+    if ($null -eq $Value) { return }
+    if (-not $script:NewCallQueueCmd -or -not $script:SetCallQueueCmd) { return }
+
+    if ($script:NewCallQueueCmd.Parameters.ContainsKey($Name) -and $script:SetCallQueueCmd.Parameters.ContainsKey($Name)) {
+        $TargetParams[$Name] = $Value
+    }
 }
 
 # Check Teams connectivity
@@ -161,9 +270,10 @@ if (-not $cqRA) {
         -CqName $cqName `
         -CqPrefix $prefix `
         -OnlyCQ
-    $cqRA = Get-CsOnlineApplicationInstance -Identity $cqRaUpn -ErrorAction Stop
+    $cqRA = Resolve-CqResourceAccount -Upn $cqRaUpn
     Write-Host "Created Call Queue Resource Account: $($cqRA.DisplayName) ($($cqRA.UserPrincipalName))" -ForegroundColor Green
 } else {
+    $cqRA = Resolve-CqResourceAccount -Upn $cqRaUpn
     Write-Host "Found Call Queue Resource Account: $($cqRA.DisplayName)" -ForegroundColor Green
 }
 
@@ -227,6 +337,10 @@ $routingMethod = if ($RoutingMethod) {
     }
 }
 
+# Cache cmdlet metadata for module-safe parameter adds.
+$script:NewCallQueueCmd = Get-Command New-CsCallQueue -ErrorAction Stop
+$script:SetCallQueueCmd = Get-Command Set-CsCallQueue -ErrorAction Stop
+
 # === Agent Alert Time ===
 
 [int]$alertTime = if ($AlertTime) { $AlertTime } else { Read-Host "Agent alert time (seconds, 5-180)" }
@@ -252,7 +366,7 @@ if ($musicChoice -eq '2') {
 # --- Overflow / Timeout thresholds ---
 
 [int]$overFlowThreshold = if ($OverflowThreshold) { $OverflowThreshold } else { Read-Host "Enter the maximum calls in the CQ (e.g., 50)" }
-[int]$timeOutThreshold = if ($TimeoutThreshold) { $TimeoutThreshold } else { Read-Host "Enter the maximum wait time (Note: seconds, the wait time must greater than the agent timeout time)" }
+[int]$timeOutThreshold = Read-TimeoutThresholdSeconds -AlertTimeSeconds $alertTime -CurrentValueSeconds $TimeoutThreshold
 if ($overFlowThreshold -le 0) { throw "Overflow threshold must be greater than 0." }
 if ($timeOutThreshold -le $alertTime) { throw "Timeout threshold must be greater than agent alert time." }
 
@@ -335,6 +449,50 @@ catch {
     throw
 }
 
+# --- No agents opted out/signed in handling ---
+$noAgentAction = $null
+$noAgentActionTarget = $null
+$noAgentVmPrompt = $null
+if ($optOut) {
+    Write-Host "`nNo agents opted out/signed in handling (applies when all agents are unavailable):" -ForegroundColor Cyan
+    Write-Host "1. Queue call"
+    Write-Host "2. Disconnect"
+    Write-Host "3. Redirect to another Call Queue"
+    Write-Host "4. Redirect to Shared Voicemail"
+    $noAgentChoice = Read-Host "Enter 1 to 4"
+
+    switch ($noAgentChoice) {
+        '1' {
+            # Queue call is default behavior in many tenants; leave no-agent params unset.
+        }
+        '2' {
+            $noAgentAction = 'Disconnect'
+        }
+        '3' {
+            $noAgentTargetUpn = Read-Host "Enter CQ Resource Account UPN for no-agent redirect (e.g., admissions-cq@contoso.com)"
+            Test-UpnOrThrow -Value $noAgentTargetUpn -Label 'No-Agent Target CQ RA'
+            $noAgentTargetIdentity = (Get-CsOnlineUser -Identity $noAgentTargetUpn -ErrorAction Stop).Identity
+            if (-not $noAgentTargetIdentity) {
+                throw "Unable to find Call Queue Resource Account for no-agent redirect."
+            }
+            $noAgentAction = 'Forward'
+            $noAgentActionTarget = $noAgentTargetIdentity
+        }
+        '4' {
+            $noAgentVmPrompt = Read-Host "Enter no-agent shared voicemail prompt"
+            $noAgentVmId = Resolve-VoicemailGroupIdWithPrompt -GroupId $SharedVoicemailGroupId -GroupInput $SharedVoicemailGroupInput
+            if (-not $noAgentVmId) {
+                throw "No-agent shared voicemail selected but no group was provided."
+            }
+            $noAgentAction = 'SharedVoicemail'
+            $noAgentActionTarget = $noAgentVmId
+        }
+        default {
+            throw "Invalid no-agent action selection."
+        }
+    }
+}
+
 # ---------------------------------------------------------------------
 # Base CQ creation
 # ---------------------------------------------------------------------
@@ -370,6 +528,17 @@ if ($timeOutAction -eq 'SharedVoicemail' -and $timeoutVmPrompt) {
     $params.TimeoutSharedVoicemailTextToSpeechPrompt = $timeoutVmPrompt
     $params.EnableTimeoutSharedVoicemailTranscription = $true
     $params.EnableTimeoutSharedVoicemailSystemPromptSuppression = $true
+}
+
+# Add no-agent handling only if supported by current Teams module.
+if ($noAgentAction) {
+    Add-IfCallQueueParamSupported -TargetParams $params -Name 'NoAgentAction' -Value $noAgentAction
+    Add-IfCallQueueParamSupported -TargetParams $params -Name 'NoAgentActionTarget' -Value $noAgentActionTarget
+    if ($noAgentAction -eq 'SharedVoicemail' -and $noAgentVmPrompt) {
+        Add-IfCallQueueParamSupported -TargetParams $params -Name 'NoAgentSharedVoicemailTextToSpeechPrompt' -Value $noAgentVmPrompt
+        Add-IfCallQueueParamSupported -TargetParams $params -Name 'EnableNoAgentSharedVoicemailTranscription' -Value $true
+        Add-IfCallQueueParamSupported -TargetParams $params -Name 'EnableNoAgentSharedVoicemailSystemPromptSuppression' -Value $true
+    }
 }
 
  # Create or update the CQ
